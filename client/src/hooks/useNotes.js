@@ -2,8 +2,9 @@ import { useState, useCallback, useEffect } from "react";
 import { asBlob } from "html-docx-js-typescript";
 import { saveAs } from "file-saver";
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api"
+).replace(/\/$/, "");
 
 export const useNotes = (category) => {
   // Read initial data from localStorage if available
@@ -23,7 +24,7 @@ export const useNotes = (category) => {
 
   const fetchNotes = useCallback(
     async (search = "") => {
-      setLoading(false);
+      setLoading(true);
       setError(null);
       try {
         const res = await fetch(`${API_BASE_URL}/${category}?search=${search}`);
