@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import { asBlob } from "html-docx-js-typescript";
 import { saveAs } from "file-saver";
 
@@ -7,35 +7,44 @@ const API_BASE_URL = (
 ).replace(/\/$/, "");
 
 export const useNotes = (category) => {
-  // Read initial data from localStorage if available
-  const [notes, setNotes] = useState(() => {
-    const cached = localStorage.getItem(`catatan_${category}`);
-    return cached ? JSON.parse(cached) : [];
-  });
-  const [loading, setLoading] = useState(false);
+  const [cache, setCache] = useState({});
+  const [fetchedMap, setFetchedMap] = useState({});
+  const [searchState, setSearchState] = useState(null);
+  const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState(null);
 
-  // Sync state to localStorage whenever notes change
-  useEffect(() => {
-    if (notes.length > 0) {
-      localStorage.setItem(`catatan_${category}`, JSON.stringify(notes));
-    }
-  }, [notes, category]);
+  const cachedRaw = localStorage.getItem(`catatan_${category}`);
+  const notes =
+    (searchState?.category === category ? searchState.data : null) ??
+    cache[category] ??
+    (cachedRaw ? JSON.parse(cachedRaw) : []);
+
+  const loading =
+    isSearching || (!cachedRaw && !cache[category] && !fetchedMap[category]);
 
   const fetchNotes = useCallback(
     async (search = "") => {
-      setLoading(true);
+      const cacheKey = `catatan_${category}`;
+      if (search) setIsSearching(true);
       setError(null);
+
       try {
         const res = await fetch(`${API_BASE_URL}/${category}?search=${search}`);
         const result = await res.json();
         if (result.status === "success") {
-          setNotes(result.data);
           if (!search) {
-            localStorage.setItem(
-              `catatan_${category}`,
-              JSON.stringify(result.data),
-            );
+            setSearchState(null);
+            const newDataStr = JSON.stringify(result.data);
+            const oldDataStr = localStorage.getItem(cacheKey);
+            if (newDataStr !== oldDataStr) {
+              localStorage.setItem(cacheKey, newDataStr);
+            }
+            setCache((prev) => {
+              if (prev[category] && newDataStr === oldDataStr) return prev;
+              return { ...prev, [category]: result.data };
+            });
+          } else {
+            setSearchState({ category, data: result.data });
           }
         } else {
           throw new Error(result.message);
@@ -43,7 +52,8 @@ export const useNotes = (category) => {
       } catch (err) {
         setError(err.message);
       } finally {
-        setLoading(false);
+        setIsSearching(false);
+        setFetchedMap((prev) => ({ ...prev, [category]: true }));
       }
     },
     [category],
@@ -117,7 +127,6 @@ export const useNotes = (category) => {
       ol { list-style-type: decimal; }
       li { margin-bottom: 4px; }
       
-      /* Menggunakan margin-left agar indentasi Quill terbaca di MS Word */
       .ql-indent-1 { margin-left: 30px !important; }
       .ql-indent-2 { margin-left: 60px !important; }
       .ql-indent-3 { margin-left: 90px !important; }
