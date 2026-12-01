@@ -2,7 +2,54 @@ import { nanoid } from "nanoid";
 import { supabase } from "../../../config/supabase.js";
 import { doaRepository } from "../repositories/doaRepository.js";
 import { doaSchema } from "../validator/schema.js";
+import { PDFDocument } from "pdf-lib";
 import sendSuccessResponse from "../../../utils/response.js";
+
+const decodeFileName = (name) => {
+  if (/[^\u0000-\u00FF]/.test(name)) return name;
+  const decoded = Buffer.from(name, "latin1").toString("utf8");
+  return decoded.includes("\uFFFD") ? name : decoded;
+};
+
+const uploadPdfFiles = async (files) => {
+  const filesData = [];
+
+  for (const file of files) {
+    const uniqueId = nanoid(8);
+    const originalName = decodeFileName(file.originalname);
+    const fileName = `doa/${Date.now()}-${uniqueId}.pdf`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("catatan")
+      .upload(fileName, file.buffer, { contentType: "application/pdf" });
+
+    if (uploadError) throw uploadError;
+
+    const { data: publicUrlData } = supabase.storage
+      .from("catatan")
+      .getPublicUrl(fileName);
+
+    filesData.push({
+      id: nanoid(16),
+      file_url: publicUrlData.publicUrl,
+      file_name: originalName,
+    });
+  }
+
+  return filesData;
+};
+
+const deletePdfFiles = async (files) => {
+  if (!files || files.length === 0) return;
+
+  const paths = files
+    .map((file) => file.file_url.split("/catatan/")[1])
+    .filter(Boolean);
+
+  if (paths.length > 0) {
+    await supabase.storage.from("catatan").remove(paths);
+  }
+};
 
 export const doaController = {
   getAllHandler: async (req, res, next) => {
@@ -16,43 +63,15 @@ export const doaController = {
 
   createHandler: async (req, res, next) => {
     try {
-      if (!req.files || req.files.length === 0)
+      if (!req.files || req.files.length === 0) {
         throw new Error("Minimal satu file PDF wajib diunggah");
+      }
 
       const { error, value } = doaSchema.validate(req.body);
       if (error) throw new Error(error.message);
 
       const doaId = nanoid(16);
-      const filesData = [];
-
-      // Loop untuk upload tiap file
-      for (const file of req.files) {
-        const uniqueId = nanoid(8);
-
-        // 1. Kembalikan encoding huruf Arab yang rusak dari Multer
-        const originalName = Buffer.from(file.originalname, "latin1").toString(
-          "utf8",
-        );
-
-        // 2. Gunakan nama aman (huruf & angka saja) untuk Supabase Storage agar tidak error
-        const fileName = `doa/${Date.now()}-${uniqueId}.pdf`;
-
-        const { error: uploadError } = await supabase.storage
-          .from("catatan")
-          .upload(fileName, file.buffer, { contentType: "application/pdf" });
-
-        if (uploadError) throw uploadError;
-
-        const { data: publicUrlData } = supabase.storage
-          .from("catatan")
-          .getPublicUrl(fileName);
-
-        filesData.push({
-          id: nanoid(16),
-          file_url: publicUrlData.publicUrl,
-          file_name: originalName, // 3. Simpan nama asli berhuruf Arab ke JSON/Database
-        });
-      }
+      const filesData = await uploadPdfFiles(req.files);
 
       const data = await doaRepository.create(
         { id: doaId, ...value },
@@ -84,12 +103,7 @@ export const doaController = {
       }
 
       const { filesToUnlink } = await doaRepository.delete(id);
-
-      // Hapus file dari Supabase Storage
-      for (const file of filesToUnlink) {
-        const filePath = file.file_url.split("/catatan/")[1]; // Ambil nama path setelah nama bucket
-        if (filePath) await supabase.storage.from("catatan").remove([filePath]);
-      }
+      await deletePdfFiles(filesToUnlink);
 
       return sendSuccessResponse(
         res,
@@ -118,36 +132,10 @@ export const doaController = {
         throw new Error("Username atau password salah");
       }
 
-      const filesData = [];
-
-      // PERBAIKAN: Bungkus dengan if (req.files) agar tidak error saat edit tanpa ganti file
-      if (req.files && req.files.length > 0) {
-        for (const file of req.files) {
-          const uniqueId = nanoid(8);
-
-          const originalName = Buffer.from(
-            file.originalname,
-            "latin1",
-          ).toString("utf8");
-          const fileName = `doa/${Date.now()}-${uniqueId}.pdf`;
-
-          const { error: uploadError } = await supabase.storage
-            .from("catatan")
-            .upload(fileName, file.buffer, { contentType: "application/pdf" });
-
-          if (uploadError) throw uploadError;
-
-          const { data: publicUrlData } = supabase.storage
-            .from("catatan")
-            .getPublicUrl(fileName);
-
-          filesData.push({
-            id: nanoid(16),
-            file_url: publicUrlData.publicUrl,
-            file_name: originalName,
-          });
-        }
-      }
+      const filesData =
+        req.files && req.files.length > 0
+          ? await uploadPdfFiles(req.files)
+          : [];
 
       const { updatedDoa, oldFilesToUnlink } = await doaRepository.update(
         id,
@@ -155,13 +143,7 @@ export const doaController = {
         filesData,
       );
 
-      if (oldFilesToUnlink && oldFilesToUnlink.length > 0) {
-        for (const file of oldFilesToUnlink) {
-          const filePath = file.file_url.split("/catatan/")[1];
-          if (filePath)
-            await supabase.storage.from("catatan").remove([filePath]);
-        }
-      }
+      await deletePdfFiles(oldFilesToUnlink);
 
       return sendSuccessResponse(res, updatedDoa, "Doa berhasil diperbarui");
     } catch (err) {
@@ -172,24 +154,43 @@ export const doaController = {
   streamPdf: async (req, res) => {
     try {
       const { fileId } = req.params;
-      const fileData = await doaRepository.getFileById(fileId); // Pastikan doaRepository sudah di-import
+      const fileData = await doaRepository.getFileById(fileId);
 
-      if (!fileData)
+      if (!fileData) {
         return res.status(404).json({ message: "File tidak ditemukan" });
+      }
 
       const response = await fetch(fileData.file_url);
       if (!response.ok) throw new Error("Gagal mengambil file dari storage");
 
       const buffer = await response.arrayBuffer();
+      const originalName = decodeFileName(fileData.file_name);
+      const titleName = originalName.replace(/\.pdf$/i, "");
+
+      let pdfBytes = Buffer.from(buffer);
+      try {
+        const pdfDoc = await PDFDocument.load(pdfBytes, {
+          ignoreEncryption: true,
+        });
+        pdfDoc.setTitle(titleName);
+        pdfBytes = Buffer.from(await pdfDoc.save());
+      } catch {
+        // Gunakan buffer asli jika file PDF terenkripsi ketat
+      }
+
+      const safeAsciiBase = titleName.replace(/[^\x20-\x7E]/g, "").trim();
+      const asciiFallback = safeAsciiBase
+        ? `${safeAsciiBase}.pdf`
+        : "document.pdf";
+      const encodedUtf8Name = encodeURIComponent(originalName);
 
       res.setHeader("Content-Type", "application/pdf");
-      // Header inline membuat PDF terbuka di tab baru dengan nama asli
       res.setHeader(
         "Content-Disposition",
-        `inline; filename="${encodeURIComponent(fileData.file_name)}"`,
+        `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8Name}`,
       );
 
-      res.send(Buffer.from(buffer));
+      res.send(pdfBytes);
     } catch (error) {
       res.status(500).json({ message: error.message });
     }

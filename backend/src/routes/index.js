@@ -4,6 +4,7 @@ import adminRoute from "../services/admin/route/index.js";
 import authRoute from "../services/auth/route/index.js";
 import sendSuccessResponse from "../utils/response.js";
 import doaRoute from "../services/doa/route/index.js";
+import pool from "../config/database.js";
 
 const router = express.Router();
 
@@ -20,6 +21,16 @@ router.use("/doa", doaRoute);
 
 router.get("/", (req, res) => {
   return sendSuccessResponse(res, null, "API Catatan Bersama berjalan!");
+});
+
+// cron job
+router.get("/api/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.status(200).json({ status: "ok" });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: err.message });
+  }
 });
 
 export default router;
